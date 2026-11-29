@@ -32,6 +32,7 @@ import sentinel_security as security
 import sentinel_shell as shell
 import sentinel_storage as storage
 import sentinel_timeline as tl
+import sentinel_vendors as vendors
 import sentinel_views as views
 import sentinel_widgets as W
 from sentinel_viewshare import TARGET_TITLES
@@ -1946,7 +1947,7 @@ class MainWindowMixin:
             self._timeline_device() or {}).get("id") == device["id"] else None
         prefer_local = segment is not None and segment.kind == "local" and not any(
             s.kind == "continuous" and s.contains(moment) for s in model.segments)
-        if device.get("protocol") != "hikvision" or prefer_local:
+        if not vendors.supports(device, "playback") or prefer_local:
             local_path, offset = recording.segment_for(recording.storage_root(), device["id"], moment)
             if local_path is None:
                 raise ValueError("Для этой камеры нет записи на выбранное время")
@@ -2107,9 +2108,9 @@ class MainWindowMixin:
 
     def _timeline_worker(self, device, credentials, day_start, day_end, key, token):
         segments = []
-        if device.get("protocol") == "hikvision" and credentials:
+        if vendors.supports(device, "search") and credentials:
             try:
-                for start, end, uri, kind in self.isapi_search_recordings(device, credentials, day_start, day_end):
+                for start, end, uri, kind in self.search_recordings(device, credentials, day_start, day_end):
                     segments.append(tl.Segment(start, end, kind, uri))
             except Exception:
                 pass
@@ -2407,13 +2408,13 @@ class MainWindowMixin:
         window.present()
 
     def alarm_output_dialog(self, record):
-        devices = [d for d in self.devices if d.get("protocol") == "hikvision"]
+        devices = [d for d in self.devices if vendors.supports(d, "alarm_output")]
         hosts = {}
         for device in devices:
             hosts.setdefault((device["host"], device.get("http_port", 80)), device)
         choices = list(hosts.values())
         if not choices:
-            self.notify("Нет ISAPI-устройств с тревожными выходами")
+            self.notify("Нет устройств с тревожными выходами (нужны устройства с автонастройкой)")
             return
         dialog = Gtk.Dialog(title="Тревожный выход", transient_for=self, modal=True)
         dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)

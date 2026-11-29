@@ -63,6 +63,8 @@ from sentinel_ops_ui import OpsMixin
 from sentinel_wall_ui import WallEvidenceMixin
 import sentinel_layouts as layouts
 import sentinel_protocols as protocols
+import sentinel_dahua as dahua
+import sentinel_vendors as vendors
 import sentinel_decoding as decoding
 import sentinel_shell as shell
 from sentinel_protocols import (
@@ -756,8 +758,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         if selected == Gtk.INVALID_LIST_POSITION or selected >= len(self.devices):
             raise ValueError("Выберите контроллер")
         device = self.devices[selected]
-        if device["protocol"] != "hikvision":
-            raise ValueError("Контроль доступа по ISAPI доступен для ISAPI-устройств")
+        if not vendors.supports(device, "access"):
+            raise ValueError(vendors.unsupported_text(device, "Контроль доступа"))
         username = self.access_user.get_text().strip()
         if not username:
             known = self.session_credentials.get(device["id"])
@@ -1270,7 +1272,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         self.maximized_slot = index
         self._fit_maximized_slot()
         state = self.streams[index]
-        if state["device"]["protocol"] == "hikvision" and not state["playback"]:
+        if vendors.supports(state["device"], "streams") and not state["playback"]:
             desired = self._desired_stream(index)
             if desired != state["device"]["stream"]:
                 self._start_preview(index, state["base_device"], state["credentials"],
@@ -1293,7 +1295,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         self.camera_scroll.set_visible(True)
         self.maximized_slot = None
         state = self.streams.get(index)
-        if (restart_stream and state and state["device"]["protocol"] == "hikvision"
+        if (restart_stream and state and vendors.supports(state["device"], "streams")
                 and not state["playback"]):
             desired = self._desired_stream(index)
             if desired != state["device"]["stream"]:
@@ -1317,7 +1319,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
 
     def _refresh_thumbnail_streams(self):
         for index, state in list(self.streams.items()):
-            if state["device"]["protocol"] != "hikvision" or state["playback"]:
+            if not vendors.supports(state["device"], "streams") or state["playback"]:
                 continue
             desired_stream = self._desired_stream(index)
             if state["device"]["stream"] != desired_stream:
@@ -1410,15 +1412,15 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
     def show_camera_status(self, device):
         def check(camera, credentials):
             threading.Thread(target=self._camera_status_worker, args=(camera, credentials), daemon=True).start()
-        if device["protocol"] != "hikvision":
-            self.notify(f"{device['name']}\nПроверка состояния доступна только для ISAPI-устройств.")
+        if not vendors.supports(device, "status"):
+            self.notify(f"{device['name']}\n" + vendors.unsupported_text(device, "Проверка состояния"))
             return
         self._credentials_dialog("Состояние · " + device["name"], device, check)
 
     def _camera_status_worker(self, device, credentials):
         started = time.monotonic()
         try:
-            info = parse_device_info(self._isapi_request(device, credentials, "/ISAPI/System/deviceInfo"))
+            info = self.device_api_info(device, credentials)
             elapsed = int((time.monotonic() - started) * 1000)
             lines = [f"{device['name']}: в сети ({elapsed} мс)"]
             for key, title in (("deviceName", "Имя"), ("model", "Модель"), ("serialNumber", "Серийный номер")):
@@ -1427,7 +1429,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
             message = "\n".join(lines)
         except urllib.error.HTTPError as exc:
             message = f"{device['name']}: устройство ответило HTTP {exc.code}"
-        except (urllib.error.URLError, OSError, ET.ParseError) as exc:
+        except (urllib.error.URLError, OSError, ET.ParseError, RuntimeError) as exc:
             message = f"{device['name']}: недоступно ({getattr(exc, 'reason', exc)})"
         GLib.idle_add(self.notify, message)
 
@@ -1440,8 +1442,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
             self.notify(f"Не удалось открыть {uri}: {exc}")
 
     def sync_device_time(self, device):
-        if device["protocol"] != "hikvision":
-            self.notify("Синхронизация времени доступна только для ISAPI-устройств")
+        if not vendors.supports(device, "time"):
+            self.notify(vendors.unsupported_text(device, "Синхронизация времени"))
             return
         dialog = Gtk.MessageDialog(
             transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
@@ -1463,12 +1465,15 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
 
     def _sync_time_worker(self, device, credentials):
         try:
-            self._isapi_request(device, credentials, "/ISAPI/System/time", method="PUT",
-                                body=build_time_xml(datetime.now(timezone.utc)))
+            if vendors.is_dahua(device):
+                dahua.sync_time(device, credentials, datetime.now(timezone.utc))
+            else:
+                self._isapi_request(device, credentials, "/ISAPI/System/time", method="PUT",
+                                    body=build_time_xml(datetime.now(timezone.utc)))
             message = f"Время на {device['host']} синхронизировано"
         except urllib.error.HTTPError as exc:
             message = f"Устройство отклонило синхронизацию времени (HTTP {exc.code})"
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError, RuntimeError) as exc:
             message = f"Не удалось связаться с устройством: {getattr(exc, 'reason', exc)}"
         GLib.idle_add(self.notify, message)
 
@@ -1489,8 +1494,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         if not state:
             self.notify("Выберите окно с активной камерой")
             return
-        if state["device"].get("protocol") != "hikvision":
-            self.notify("Переключение потока доступно для ISAPI-устройств")
+        if not vendors.supports(state["device"], "streams"):
+            self.notify(vendors.unsupported_text(state["device"], "Переключение потока"))
             return
         self._start_preview(self.selected_slot, state["base_device"], state["credentials"],
                             stream_override=stream_type)
@@ -1641,13 +1646,13 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         fields = {}
         for row, (key, title, value) in enumerate((
             ("name", "Название", ""), ("host", "IP-адрес или DNS", ""),
-            ("protocol", "Протокол", "ISAPI / RTSP"), ("sdk_port", "SDK-порт", "8000"),
+            ("protocol", "Тип устройства", ""), ("sdk_port", "SDK-порт", "8000"),
             ("http_port", "HTTP-порт", "80"), ("rtsp_port", "RTSP-порт", "554"),
             ("stream", "Поток", "Основной"), ("username", "Имя пользователя", ""),
             ("password", "Пароль устройства", ""))):
             grid.attach(make_label(title, "muted"), 0, row, 1, 1)
             if key == "protocol":
-                widget = Gtk.DropDown.new_from_strings(["ISAPI / RTSP (автонастройка)", "Пользовательский RTSP"])
+                widget = Gtk.DropDown.new_from_strings([title for _key, title in vendors.CHOICES])
             elif key == "stream":
                 widget = Gtk.DropDown.new_from_strings(["Основной", "Дополнительный"])
             elif key == "password":
@@ -1713,15 +1718,27 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         grid.attach(channel_status, 0, manual_row + 1, 2, 1)
 
         def update_channel_fields(*_args):
-            is_hikvision = fields["protocol"].get_selected() == 0
+            is_api = vendors.protocol_at(fields["protocol"].get_selected()) in vendors.API_PROTOCOLS
             manual = fields["manual"].get_active()
-            manual_channels.set_visible(not is_hikvision or manual)
-            fields["manual"].set_visible(is_hikvision)
+            manual_channels.set_visible(not is_api or manual)
+            fields["manual"].set_visible(is_api)
             channel_status.set_text(
                 "Каналы будут определены автоматически; после подключения покажу их количество."
-                if is_hikvision and not manual else "Укажите диапазон каналов.")
+                if is_api and not manual else "Укажите диапазон каналов.")
+
+        previous_protocol = [vendors.protocol_at(fields["protocol"].get_selected())]
+
+        def update_default_ports(*_args):
+            # Порты по умолчанию другого типа подставляются, только если пользователь их не менял.
+            protocol = vendors.protocol_at(fields["protocol"].get_selected())
+            old, new = vendors.DEFAULT_PORTS.get(previous_protocol[0], {}), vendors.DEFAULT_PORTS.get(protocol, {})
+            for key, value in new.items():
+                if fields[key].get_value_as_int() == old.get(key):
+                    fields[key].set_value(value)
+            previous_protocol[0] = protocol
 
         fields["protocol"].connect("notify::selected", update_channel_fields)
+        fields["protocol"].connect("notify::selected", update_default_ports)
         fields["manual"].connect("toggled", update_channel_fields)
         update_channel_fields()
         dialog.get_content_area().append(grid)
@@ -1732,18 +1749,19 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
                 return
             name = fields["name"].get_text().strip()
             host = fields["host"].get_text().strip()
-            protocol = "hikvision" if fields["protocol"].get_selected() == 0 else "custom"
+            protocol = vendors.protocol_at(fields["protocol"].get_selected())
+            is_api = protocol in vendors.API_PROTOCOLS
             username = fields["username"].get_text().strip()
             password = fields["password"].get_text()
             if not name or not host:
                 self.notify("Название и адрес обязательны")
                 return
-            if protocol == "hikvision" and not username:
+            if is_api and not username:
                 self.notify("Введите имя пользователя устройства, чтобы определить каналы")
                 return
             first_channel = fields["channel"].get_value_as_int()
             channel_count = fields["channel_count"].get_value_as_int()
-            if protocol == "custom" and first_channel + channel_count - 1 > 512:
+            if not is_api and first_channel + channel_count - 1 > 512:
                 self.notify("Последний канал должен быть не выше 512")
                 return
 
@@ -1754,8 +1772,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
                 except ValueError as exc:
                     self.notify(str(exc))
                     return
-                if protocol != "hikvision":
-                    self.notify("Диапазон IP поддерживается только для ISAPI-устройств")
+                if not is_api:
+                    self.notify("Диапазон IP поддерживается только для устройств с автонастройкой")
                     return
             group_name = fields["group"].get_text().strip()
             device = {
@@ -1767,7 +1785,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
                 "http_port": fields["http_port"].get_value_as_int(),
                 "rtsp_port": fields["rtsp_port"].get_value_as_int(),
                 "stream": "main" if fields["stream"].get_selected() == 0 else "sub",
-                "manual": fields["manual"].get_active() and protocol == "hikvision",
+                "manual": fields["manual"].get_active() and is_api,
                 "first_channel": first_channel,
                 "manual_channel_count": channel_count,
             }
@@ -1775,7 +1793,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
             add_button.set_sensitive(False)
             channel_status.set_text(
                 "Подключение и определение каналов…"
-                if protocol == "hikvision" else "Добавление RTSP-устройства…")
+                if is_api else "Добавление RTSP-устройства…")
             if len(hosts) > 1:
                 channel_status.set_text(f"Проверка адресов: 0 из {len(hosts)}…")
                 threading.Thread(
@@ -1795,8 +1813,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
 
     def _probe_device_for_add(self, dialog, add_button, status, device, credentials):
         try:
-            if device["protocol"] == "hikvision" and not device.get("manual"):
-                channels = self._discover_hikvision_channels(device, credentials)
+            if vendors.has_api(device) and not device.get("manual"):
+                channels = self.discover_device_channels(device, credentials)
                 device.update(self._probe_device_extras(device, credentials))
             else:
                 first = device["first_channel"]
@@ -1809,6 +1827,17 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
     def _probe_device_extras(self, device, credentials):
         """Имя, модель, серийный номер и названия каналов с устройства; ошибки не критичны."""
         extras = {"channel_names": {}}
+        if vendors.is_dahua(device):
+            try:
+                info = dahua.device_info(device, credentials)
+                extras["device_name"] = info.get("deviceName", "")
+                extras["device_model"] = info.get("model", "")
+                extras["serial_no"] = info.get("serialNumber", "")
+                extras["firmware"] = info.get("firmwareVersion", "")
+            except Exception:
+                pass
+            extras["channel_names"] = device.pop("_dahua_channel_names", None) or {}
+            return extras
         try:
             info = parse_device_info(self._isapi_request(device, credentials, "/ISAPI/System/deviceInfo"))
             extras["device_name"] = info.get("deviceName", "")
@@ -1836,7 +1865,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         def one(host):
             device = dict(template, host=host, name=f"{template['name']} {host}")
             try:
-                channels = self._discover_hikvision_channels(device, credentials)
+                channels = self.discover_device_channels(device, credentials)
                 device.update(self._probe_device_extras(device, credentials))
                 self._store_probed_device(device, credentials, channels)
                 outcome = "added"
@@ -1861,6 +1890,15 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
             self._device_probe_failed(
                 add_button, status, "Ни одно устройство в диапазоне не подключилось. Проверьте адреса и учётные данные.")
         return GLib.SOURCE_REMOVE
+
+    def discover_device_channels(self, device, credentials):
+        """Номера каналов устройства с API (по его протоколу). Имена каналов Dahua приходят вместе
+        со списком и запоминаются в device для _probe_device_extras."""
+        if vendors.is_dahua(device):
+            channels, names = dahua.discover_channels(device, credentials)
+            device["_dahua_channel_names"] = names
+            return channels
+        return self._discover_hikvision_channels(device, credentials)
 
     def _discover_hikvision_channels(self, device, credentials):
         endpoints: tuple[tuple[str, Callable[[bytes], list[int]]], ...] = (
@@ -1949,9 +1987,9 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
                      group_id, device.get("serial_no", ""), device.get("device_model", ""),
                      device.get("device_name") or base, device.get("category", "video"),
                      int(device.get("door_count") or 0), device.get("firmware", ""),
-                     "online" if device["protocol"] == "hikvision" else ""))
+                     "online" if vendors.has_api(device) else ""))
                 device_ids.append(cursor.lastrowid)
-        if device["protocol"] == "hikvision":
+        if vendors.has_api(device):
             for device_id in device_ids:
                 self.session_credentials[device_id] = dict(credentials)
             try:
@@ -2242,6 +2280,16 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         if not user:
             raise ValueError("Введите имя пользователя устройства")
         auth = user + ":" + password + "@"
+        if vendors.is_dahua(device):
+            if not playback:
+                return vendors.live_uri(device, credentials)
+            clock = self.device_clock(device)
+            start_moment = datetime.fromisoformat(playback[0]).astimezone()
+            end_moment = datetime.fromisoformat(playback[1]).astimezone()
+            if end_moment <= start_moment:
+                raise ValueError("Время окончания должно быть позже начала")
+            return dahua.rtsp_uri(device, credentials, dahua.playback_path(
+                device["channel"], clock.wall(start_moment), clock.wall(end_moment), device.get("stream", "main")))
         if device["protocol"] == "hikvision":
             stream_num = int(device["channel"]) * 100 + layouts.STREAM_SUFFIX.get(device["stream"], 1)
             if playback:
@@ -2296,6 +2344,17 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
             return
         device = state["device"]
         creds = state["credentials"]
+        if vendors.is_dahua(device):
+            def dahua_request():
+                try:
+                    dahua.ptz_move(device, creds, pan, tilt, zoom)
+                except Exception as exc:
+                    GLib.idle_add(self._ptz_failed, device, protocols.ptz_error_text(exc))
+            threading.Thread(target=dahua_request, daemon=True).start()
+            return
+        if not vendors.supports(device, "ptz"):
+            self.notify(vendors.unsupported_text(device, "PTZ"))
+            return
         url = f"http://{device['host']}:{device.get('http_port', 80)}/ISAPI/PTZCtrl/channels/{device['channel']}/continuous"
         xml = f"<PTZData><pan>{pan}</pan><tilt>{tilt}</tilt><zoom>{zoom}</zoom></PTZData>".encode()
 
@@ -2322,8 +2381,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
 
     def open_ptz_tools(self, *_args):
         state = self.streams.get(self.selected_slot)
-        if not state or state["device"].get("protocol") != "hikvision":
-            self.notify("Выберите активную PTZ-камеру (ISAPI)")
+        if not state or not vendors.supports(state["device"], "ptz_presets"):
+            self.notify("Выберите окно с активной PTZ-камерой, подключённой с автонастройкой")
             return
         device, credentials = state["device"], state["credentials"]
         channel = device["channel"]
@@ -2435,13 +2494,17 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
 
     def _ptz_http_worker(self, device, credentials, path, method, body, completed):
         try:
-            payload = self._isapi_request(device, credentials, path, method, body)
+            if vendors.is_dahua(device):
+                payload = dahua.ptz_tools_command(device, credentials, path.split(f"/channels/{device['channel']}", 1)[-1],
+                                                  method, body)
+            else:
+                payload = self._isapi_request(device, credentials, path, method, body)
             if completed:
                 GLib.idle_add(completed, payload)
             elif method != "GET":
                 GLib.idle_add(self.notify, "Команда PTZ отправлена")
         except Exception as exc:
-            GLib.idle_add(self.notify, f"PTZ/ISAPI: {exc}")
+            GLib.idle_add(self.notify, f"PTZ: {exc}")
 
     def _open_alarm_video(self, event):
         device = next((item for item in self.devices
@@ -2449,8 +2512,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         if not device:
             self.notify("Устройство события больше не находится в каталоге")
             return
-        if device["protocol"] != "hikvision":
-            self.notify("Архив тревоги доступен для ISAPI-устройств")
+        if not vendors.supports(device, "playback"):
+            self.notify(vendors.unsupported_text(device, "Архив тревоги"))
             return
         try:
             event_time = parse_device_time(event["time"])
@@ -2824,8 +2887,8 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
             for device, credentials in targets:
                 if token != self.archive_query_token:
                     return
-                if device.get("protocol") != "hikvision":
-                    problems.append(f"{device['name']}: поиск доступен для ISAPI-устройств")
+                if not vendors.supports(device, "search"):
+                    problems.append(f"{device['name']}: " + vendors.unsupported_text(device, "поиск записей"))
                     continue
                 if not credentials or not credentials.get("username"):
                     problems.append(f"{device['name']}: нет сохранённого пароля")
@@ -3262,10 +3325,10 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         preview_device = dict(device)
         if stream_override is not None:
             preview_device["stream"] = stream_override
-        elif device["protocol"] == "hikvision" and playback:
+        elif vendors.supports(device, "playback") and playback:
             # Архив NVR есть только у основного потока: tracks/X02 регистратор отклоняет (400).
             preview_device["stream"] = protocols.archive_stream()
-        elif device["protocol"] == "hikvision" and not playback and not direct_uri:
+        elif vendors.supports(device, "streams") and not playback and not direct_uri:
             preview_device["stream"] = self._desired_stream(slot_index)
         cloud = None
         if self._use_cloud_stream(preview_device, credentials, playback, direct_uri):
@@ -3716,7 +3779,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         self._update_status_bar()
         active = self.streams.get(getattr(self, "selected_slot", -1))
         if hasattr(self, "ptz_buttons"):
-            enabled = bool(active and active["device"]["protocol"] == "hikvision")
+            enabled = bool(active and vendors.supports(active["device"], "ptz"))
             for button in self.ptz_buttons:
                 button.set_sensitive(enabled)
         if hasattr(self, "audio_button"):

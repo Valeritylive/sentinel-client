@@ -122,6 +122,25 @@ class ServerTests(unittest.TestCase):
         self.admin.update_view(public_id, public=False)
         self.assertEqual(viewer.views()["items"], [])
 
+    def test_add_dahua_device_discovers_channels(self):
+        import http.server
+        from test_dahua import FakeDahua
+        fake = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeDahua)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        self.addCleanup(fake.server_close)
+        self.addCleanup(fake.shutdown)
+        result = self.admin.request("POST", "/devices", {"name": "NVR", "host": "127.0.0.1", "protocol": "dahua",
+                                                         "http_port": fake.server_address[1],
+                                                         "username": "admin", "password": "x"})
+        self.assertEqual(result["channels"], [1, 2])
+        devices = self.admin.devices()
+        self.assertEqual({d["protocol"] for d in devices}, {"dahua"})
+        self.assertEqual({d["device_model"] for d in devices}, {"NVR4208-8P"})
+        url = self.admin.stream_url(result["ids"][1], "sub")
+        self.assertEqual(url, "rtsp://admin:x@127.0.0.1:554/cam/realmonitor?channel=2&subtype=1")
+        with self.assertRaises(remote.RemoteError):
+            self.admin.request("POST", "/devices", {"host": "10.0.0.9", "protocol": "onvif2"})
+
     def test_device_crud_and_stream_url_without_leaking_password(self):
         result = self.admin.request("POST", "/devices", {"name": "NVR", "host": "10.0.0.5", "channels": [1, 2],
                                                          "username": "admin", "password": "p@ss w",

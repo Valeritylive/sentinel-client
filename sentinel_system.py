@@ -23,7 +23,9 @@ import sentinel_protocols as protocols
 import sentinel_recording as recording
 import sentinel_security as security
 import sentinel_storage as storage
+import sentinel_vendors as vendors
 import sentinel_videowall as videowall
+import sentinel_dahua as dahua
 import sentinel_widgets as W
 
 TABS = (("devices", "Управление устройствами", "devices"), ("person", "Персона", "persons"),
@@ -260,7 +262,7 @@ class SystemWindow(Gtk.Window):
         for row in rows:
             device = row["device"]
             credentials = self.owner.session_credentials.get(device["id"])
-            if credentials and device["protocol"] == "hikvision":
+            if credentials and vendors.supports(device, "time"):
                 threading.Thread(target=self.owner._sync_time_worker, args=(device, credentials), daemon=True).start()
         self.owner.notify(f"Синхронизация времени отправлена на {len(rows)} устройств")
 
@@ -317,7 +319,8 @@ class SystemWindow(Gtk.Window):
         self.scan_status = W.label("Нажмите «Обновить», чтобы найти устройства в сети.", "muted")
         auto.append(_toolbar(W.label("2. Выбор устройств", "section-title"), _spacer(), self.scan_status,
                              W.button("⟳ Обновить", self.scan_network)))
-        self.scan_table = W.Table(("Адрес", "Серийный номер", "Модель", "Порт", "HTTP", "Прошивка", "Активация"))
+        self.scan_table = W.Table(("Адрес", "Протокол", "Серийный номер", "Модель", "Порт", "HTTP", "Прошивка",
+                                   "Активация"))
         auto.append(_scroll(self.scan_table))
         auto.append(W.label("3. Данные для входа", "section-title"))
         form = _form()
@@ -334,10 +337,10 @@ class SystemWindow(Gtk.Window):
 
         batch = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         batch.append(W.label("Формат CSV (первая строка — заголовок):", "section-title"))
-        batch.append(W.label("Название,Адрес,HTTP-порт,RTSP-порт,Пользователь,Пароль,Тип,Область\n"
-                             "Склад,192.168.1.64,80,554,admin,пароль,video,Склад", "muted"))
-        batch.append(W.label("Тип: video или access. Пароли сохраняются в системном хранилище Linux.",
-                             "muted", wrap=True))
+        batch.append(W.label("Название,Адрес,HTTP-порт,RTSP-порт,Пользователь,Пароль,Тип,Область,Протокол\n"
+                             "Склад,192.168.1.64,80,554,admin,пароль,video,Склад,isapi", "muted"))
+        batch.append(W.label("Тип: video или access. Протокол: isapi или dahua (пусто — isapi). "
+                             "Пароли сохраняются в системном хранилище Linux.", "muted", wrap=True))
         batch.append(_toolbar(W.button("Скачать шаблон", self.save_batch_template),
                               W.button("Выбрать CSV и импортировать…", self.batch_import, "red-button")))
         self.batch_status = W.label("", "muted", wrap=True)
@@ -378,12 +381,20 @@ class SystemWindow(Gtk.Window):
         self.scan_status.set_text("Поиск…")
 
         def worker():
-            try:
-                found = discovery.discover(3.0)
-                error = None
-            except OSError as exc:
-                found, error = [], str(exc)
-            GLib.idle_add(self._scan_done, found, error)
+            # Оба протокола поиска (SADP и DHIP) параллельно: каждый слушает свои 3 секунды.
+            from concurrent.futures import ThreadPoolExecutor
+            found, errors = {}, []
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                jobs = [pool.submit(discovery.discover, 3.0), pool.submit(dahua.discover, 3.0)]
+                for job in jobs:
+                    try:
+                        for device in job.result():
+                            found.setdefault(device["host"], device)
+                    except OSError as exc:
+                        errors.append(str(exc))
+            ordered = sorted(found.values(), key=lambda d: tuple(int(p) if p.isdigit() else 0
+                                                                 for p in d["host"].split(".")))
+            GLib.idle_add(self._scan_done, ordered, "; ".join(errors) if errors and not ordered else None)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -391,7 +402,8 @@ class SystemWindow(Gtk.Window):
         known = {d["host"] for d in self.owner.devices}
         self.scan_results = found
         self.scan_status.set_text(f"Ошибка: {error}" if error else f"Найдено устройств: {len(found)}")
-        self.scan_table.set_rows([(d["host"] + ("  (добавлено)" if d["host"] in known else ""), d["serial_no"],
+        self.scan_table.set_rows([(d["host"] + ("  (добавлено)" if d["host"] in known else ""),
+                                   vendors.short_title(d.get("protocol") or vendors.ISAPI), d["serial_no"],
                                    d["model"], d["sdk_port"], d["http_port"], d["firmware"],
                                    "Активировано" if d["activated"] else "Не активировано") for d in found])
         return False
@@ -411,7 +423,8 @@ class SystemWindow(Gtk.Window):
             return
         category = "access" if self.scan_type.get_selected() == 1 else "video"
         area = self.scan_area.get_text().strip()
-        templates = [{"name": d["model"] or d["host"], "group_name": area, "host": d["host"], "protocol": "hikvision",
+        templates = [{"name": d["model"] or d["host"], "group_name": area, "host": d["host"],
+                      "protocol": d.get("protocol") or vendors.ISAPI,
                       "sdk_port": d["sdk_port"], "http_port": d["http_port"], "rtsp_port": 554, "stream": "main",
                       "category": category, "serial_no": d["serial_no"], "device_model": d["model"],
                       "firmware": d["firmware"]} for d in selected]
@@ -432,7 +445,11 @@ class SystemWindow(Gtk.Window):
 
     def _probe_and_store(self, device, credentials):
         owner = self.owner
+        if not vendors.has_api(device):
+            raise RuntimeError("RTSP-устройства добавляйте через «Вручную»")
         if device.get("category") == "access":
+            if not vendors.supports(device, "access"):
+                raise RuntimeError(vendors.unsupported_text(device, "Контроль доступа"))
             doors = 1
             try:
                 payload = owner._isapi_request(device, credentials, "/ISAPI/AccessControl/AcsWorkStatus?format=json")
@@ -444,7 +461,7 @@ class SystemWindow(Gtk.Window):
             device["door_count"] = doors
             channels = [1]
         else:
-            channels = owner._discover_hikvision_channels(device, credentials)
+            channels = owner.discover_device_channels(device, credentials)
             device.update(owner._probe_device_extras(device, credentials))
         return owner._store_probed_device(device, credentials, channels)
 
@@ -461,8 +478,9 @@ class SystemWindow(Gtk.Window):
 
     def save_batch_template(self):
         path = Path.home() / "sentinel_devices_template.csv"
-        path.write_text("Название,Адрес,HTTP-порт,RTSP-порт,Пользователь,Пароль,Тип,Область\n"
-                        "Склад,192.168.1.64,80,554,admin,,video,Склад\n", encoding="utf-8-sig")
+        path.write_text("Название,Адрес,HTTP-порт,RTSP-порт,Пользователь,Пароль,Тип,Область,Протокол\n"
+                        "Склад,192.168.1.64,80,554,admin,,video,Склад,isapi\n"
+                        "Въезд,192.168.1.108,80,554,admin,,video,Склад,dahua\n", encoding="utf-8-sig")
         self.batch_status.set_text(f"Шаблон сохранён: {path}")
 
     def batch_import(self):
@@ -489,8 +507,10 @@ class SystemWindow(Gtk.Window):
                 for line, row in enumerate(rows, start=2):
                     try:
                         device = {"name": row.get("Название") or row["Адрес"], "host": row["Адрес"].strip(),
-                                  "group_name": (row.get("Область") or "").strip(), "protocol": "hikvision",
-                                  "sdk_port": 8000, "http_port": int(row.get("HTTP-порт") or 80),
+                                  "group_name": (row.get("Область") or "").strip(),
+                                  "protocol": vendors.normalize(row.get("Протокол")),
+                                  "sdk_port": vendors.DEFAULT_PORTS.get(vendors.normalize(row.get("Протокол")),
+                                                                        {}).get("sdk_port", 8000), "http_port": int(row.get("HTTP-порт") or 80),
                                   "rtsp_port": int(row.get("RTSP-порт") or 554), "stream": "main",
                                   "category": "access" if (row.get("Тип") or "").strip() == "access" else "video"}
                         self._probe_and_store(device, {"username": row.get("Пользователь", "admin"),
@@ -655,8 +675,8 @@ class SystemWindow(Gtk.Window):
 
         advanced = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         W.margins(advanced, 12)
-        advanced.append(W.label(f"Протокол: {'ISAPI/RTSP' if device['protocol'] == 'hikvision' else 'RTSP'}",
-                                "muted"))
+        advanced.append(W.label(f"Протокол: {vendors.short_title(device)}"
+                                + (" / RTSP" if vendors.has_api(device) else ""), "muted"))
         advanced.append(W.label(f"SDK-порт: {row['sdk_port']}   ·   Каналов: {row['channels']}", "muted"))
         advanced.append(W.label(f"Последняя проверка: {(device.get('status_checked_at') or '—')[:19]}", "muted"))
         notebook.append_page(advanced, W.label("Дополнительно"))
@@ -671,8 +691,16 @@ class SystemWindow(Gtk.Window):
             return
 
         def go():
-            threading.Thread(target=self.owner._isapi_quiet, args=(device, credentials, "/ISAPI/System/reboot",
-                                                                   "PUT", None), daemon=True).start()
+            if vendors.is_dahua(device):
+                def worker():
+                    try:
+                        dahua.reboot(device, credentials)
+                    except Exception as exc:
+                        GLib.idle_add(self.owner.notify, f"{device['host']}: {exc}", True)
+                threading.Thread(target=worker, daemon=True).start()
+            else:
+                threading.Thread(target=self.owner._isapi_quiet, args=(device, credentials, "/ISAPI/System/reboot",
+                                                                       "PUT", None), daemon=True).start()
             alarms.log_operation(self.owner.session.username, "Перезагрузка устройства", device["host"])
             self.owner.notify(f"Команда перезагрузки отправлена на {device['host']}")
 
@@ -1263,7 +1291,7 @@ class SystemWindow(Gtk.Window):
         notebook.set_vexpand(True)
         subscription = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         W.margins(subscription, 12)
-        self.receive_events = Gtk.CheckButton(label="Получать события со всех ISAPI-устройств")
+        self.receive_events = Gtk.CheckButton(label="Получать события со всех устройств с автонастройкой")
         self.receive_events.set_active(storage.get_setting("receive_events", "1") == "1")
         self.receive_events.connect("toggled", lambda b: (storage.set_setting("receive_events",
                                                                               "1" if b.get_active() else "0"),
@@ -1421,7 +1449,7 @@ class SystemWindow(Gtk.Window):
         hosts = []
         seen = set()
         for device in self.owner.devices:
-            if device["protocol"] == "hikvision" and device["host"] not in seen:
+            if vendors.supports(device, "alarm_output") and device["host"] not in seen:
                 seen.add(device["host"])
                 hosts.append(device)
 

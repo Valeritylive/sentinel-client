@@ -46,7 +46,7 @@ import sentinel_cluster as cluster  # noqa: E402
 import sentinel_security as security  # noqa: E402
 import sentinel_shared_views as shared_views  # noqa: E402
 import sentinel_storage as storage  # noqa: E402
-from sentinel_protocols import parse_channel_ids, parse_device_info, parse_streaming_channel_ids  # noqa: E402
+import sentinel_vendors as vendors  # noqa: E402
 
 try:
     VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
@@ -458,18 +458,13 @@ def list_devices(h, _body):
 
 
 def _discover_channels(device, credentials):
-    for path, parser in (("/ISAPI/ContentMgmt/InputProxy/channels", lambda p: parse_channel_ids(p, "InputProxyChannel")),
-                         ("/ISAPI/System/Video/inputs/channels", lambda p: parse_channel_ids(p, "VideoInputChannel")),
-                         ("/ISAPI/Streaming/channels", parse_streaming_channel_ids)):
-        try:
-            channels = parser(engine_mod.isapi_request(device, credentials, path))
-        except Exception as exc:
-            if "401" in str(exc):
-                raise ApiError(HTTPStatus.BAD_REQUEST, "Устройство отклонило логин или пароль") from exc
-            continue
-        if channels:
-            return channels
-    raise ApiError(HTTPStatus.BAD_GATEWAY, "Не удалось получить список каналов по ISAPI")
+    try:
+        channels, _names = vendors.discover_channels(device, credentials)
+    except RuntimeError as exc:
+        if "логин" in str(exc) or "401" in str(exc):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "Устройство отклонило логин или пароль") from exc
+        raise ApiError(HTTPStatus.BAD_GATEWAY, str(exc)) from exc
+    return channels
 
 
 @route("POST", "/devices", "devices")
@@ -477,20 +472,24 @@ def add_device(h, body):
     host = str(body.get("host", "")).strip()
     if not host:
         raise ValueError("Укажите адрес устройства")
-    device = {"name": str(body.get("name") or host), "host": host, "protocol": body.get("protocol", "hikvision"),
+    try:
+        protocol = vendors.normalize(str(body.get("protocol") or "hikvision"))
+    except ValueError as exc:
+        raise ValueError("protocol: hikvision, dahua или rtsp") from exc
+    protocol = "rtsp" if protocol == vendors.CUSTOM else protocol
+    defaults = vendors.DEFAULT_PORTS.get(protocol, vendors.DEFAULT_PORTS[vendors.ISAPI])
+    device = {"name": str(body.get("name") or host), "host": host, "protocol": protocol,
               "http_port": int(body.get("http_port", 80)), "rtsp_port": int(body.get("rtsp_port", 554)),
-              "sdk_port": int(body.get("sdk_port", 8000)), "stream": body.get("stream", "main"),
+              "sdk_port": int(body.get("sdk_port", defaults["sdk_port"])), "stream": body.get("stream", "main"),
               "category": body.get("category", "video"), "group_name": str(body.get("area", "")).strip()}
-    if device["protocol"] not in ("hikvision", "rtsp"):
-        raise ValueError("protocol: hikvision или rtsp")
     credentials = {"username": str(body.get("username", "")), "password": str(body.get("password", "")),
                    "rtsp_url": str(body.get("rtsp_url", ""))}
     channels = [int(c) for c in body.get("channels") or []]
-    if device["protocol"] == "hikvision" and credentials["username"]:
+    if vendors.has_api(device) and credentials["username"]:
         if not channels:
             channels = _discover_channels(device, credentials)
         try:
-            info = parse_device_info(engine_mod.isapi_request(device, credentials, "/ISAPI/System/deviceInfo"))
+            info = vendors.device_info(device, credentials)
             device.update(device_name=info.get("deviceName", ""), device_model=info.get("model", ""),
                           serial_no=info.get("serialNumber", ""), firmware=info.get("firmwareVersion", ""))
         except Exception:

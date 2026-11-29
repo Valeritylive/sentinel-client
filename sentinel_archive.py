@@ -75,6 +75,10 @@ class DeviceClock:
         target = timezone.utc if self.utc else self.tz
         return moment.astimezone(target).replace(tzinfo=None)
 
+    def wall(self, moment):
+        """aware datetime -> наивное время на часах устройства (для протоколов без зоны)."""
+        return self._wall(moment)
+
     def rtsp(self, moment):
         """Значение starttime/endtime для /Streaming/tracks."""
         return self._wall(moment).strftime("%Y%m%dT%H%M%SZ")

@@ -485,7 +485,8 @@ class Phase4Smoke(ShellSmoke):
         self.assertEqual(opened, [(cams[0], 2, 3)])
         w.handle_event(dict(base, device_id=cams[0], plate="Е001ЕЕ77"))
         self.assertEqual(len(opened), 1)
-        self.assertEqual(parking.day_stats(parking.load_lots()[0]["id"], "2026-11-26")["denied"], 1)
+        # Проезд записывается временем обработки (сегодня), а не временем из события.
+        self.assertEqual(parking.day_stats(parking.load_lots()[0]["id"])["denied"], 1)
         w._show_module("parking")
 
     def test_wall_output_and_alarm(self):
