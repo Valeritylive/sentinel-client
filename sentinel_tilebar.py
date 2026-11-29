@@ -15,6 +15,7 @@ from gi.repository import Gdk, GLib, Gst, Gtk
 
 import sentinel_talk as talk
 import sentinel_tiletools as tt
+import sentinel_vendors as vendors
 from sentinel_protocols import authenticated_opener
 
 TOOL_BUTTONS = (
@@ -252,7 +253,7 @@ class TileBarMixin:
         if not state:
             return
         device = state["device"]
-        if device.get("protocol", "hikvision") != "hikvision" or state.get("cloud") is not None:
+        if not vendors.supports(device, "position3d") or state.get("cloud") is not None:
             self.notify("Визуальный PTZ доступен для ISAPI-камер при прямом подключении")
             return
         creds = state["credentials"]
@@ -315,7 +316,7 @@ class TileBarMixin:
         state = self.streams.get(index)
         if not state:
             return
-        if state.get("cloud") is not None or state["device"].get("protocol", "hikvision") != "hikvision":
+        if state.get("cloud") is not None or not vendors.supports(state["device"], "talk"):
             self.notify("Двусторонняя связь доступна для ISAPI-устройств при прямом подключении")
             return
         for other in list(self._talk_sessions()):  # устройство держит один канал разговора

@@ -1,6 +1,6 @@
 """Фоновые службы главного окна (примесь к SentinelWindow).
 
-* Подписка на поток событий ISAPI всех устройств Hikvision с сохранёнными паролями.
+* Подписка на поток событий всех устройств с HTTP API (ISAPI, Dahua) с сохранёнными паролями.
 * Правила тревог: запись тревоги, всплывающее окно, снимок, тревожный выход с
   автозакрытием, PTZ-пресет, email.
 * Резервная запись камер на этот ПК по расписанию + удаление по сроку хранения.
@@ -27,7 +27,9 @@ import sentinel_archive as archive
 import sentinel_people as people
 import sentinel_recording as recording
 import sentinel_storage as storage
-from sentinel_protocols import FfmpegJob, authenticated_opener, iter_alert_payloads, parse_device_info
+import sentinel_dahua as dahua
+import sentinel_vendors as vendors
+from sentinel_protocols import FfmpegJob, authenticated_opener
 
 ALARM_READ_TIMEOUT = 45
 RECONNECT_MIN, RECONNECT_MAX = 2, 60
@@ -82,7 +84,7 @@ class ServicesMixin:
     def _endpoints(self):
         endpoints = {}
         for device in self.devices:
-            if device.get("protocol") == "hikvision":
+            if vendors.supports(device, "events"):
                 endpoints.setdefault((device["host"], int(device.get("http_port", 80))), device)
         return endpoints
 
@@ -109,23 +111,18 @@ class ServicesMixin:
             self.event_status.set_text(f"Подписано устройств: {len(self.event_workers)}")
 
     def _event_worker(self, device, credentials, stop):
-        url = f"http://{device['host']}:{device.get('http_port', 80)}/ISAPI/Event/notification/alertStream"
         delay = RECONNECT_MIN
         offline_reported = False
         while not stop.is_set():
             response = None
             try:
-                opener = authenticated_opener(url, credentials["username"], credentials.get("password", ""))
-                response = opener.open(urllib.request.Request(url, headers={"Accept": "multipart/mixed"}),
-                                       timeout=ALARM_READ_TIMEOUT)
+                response, events = vendors.open_event_stream(device, credentials, stop, timeout=ALARM_READ_TIMEOUT)
                 delay = RECONNECT_MIN
                 if offline_reported:
                     GLib.idle_add(self._set_device_status, device["host"], "online")
                     offline_reported = False
-                for payload in iter_alert_payloads(response, stop):
-                    event = alarms.parse_event_xml(payload, device)
-                    if event:
-                        GLib.idle_add(self.handle_event, event)
+                for event in events:
+                    GLib.idle_add(self.handle_event, event)
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
                     GLib.idle_add(self.notify, f"{device['host']}: события недоступны (HTTP {exc.code})", True)
@@ -282,9 +279,13 @@ class ServicesMixin:
     def _goto_preset_for_event(self, params):
         device = next((d for d in self.devices if d["id"] == params.get("device_id")), None)
         credentials = self.session_credentials.get(device["id"]) if device else None
-        if device and credentials:
-            path = f"/ISAPI/PTZCtrl/channels/{device['channel']}/presets/{int(params.get('preset', 1))}/goto"
-            threading.Thread(target=self._isapi_quiet, args=(device, credentials, path, "PUT", None), daemon=True).start()
+        if device and credentials and vendors.supports(device, "ptz_presets"):
+            def go():
+                try:
+                    vendors.goto_preset(device, credentials, params.get("preset", 1))
+                except Exception as exc:
+                    GLib.idle_add(self.notify, f"{device['host']}: {exc}", True)
+            threading.Thread(target=go, daemon=True).start()
 
     def _send_alarm_email(self, rule, event, picture, recipients):
         config = storage.get_json_setting("smtp", dict(alarms.DEFAULT_SMTP))
@@ -313,11 +314,12 @@ class ServicesMixin:
         credentials = self._get_device_credentials(device)
         if not credentials:
             raise ValueError(f"Нет сохранённого пароля для {device['host']}")
-        path = alarms.alarm_output_path(output)
+        if not vendors.supports(device, "alarm_output"):
+            raise ValueError(vendors.unsupported_text(device, "Тревожный выход"))
 
         def worker():
             try:
-                self._isapi_request(device, credentials, path, "PUT", alarms.alarm_output_xml(True))
+                self.set_alarm_output(device, credentials, output, True)
                 if not quiet:
                     GLib.idle_add(self.notify, f"Тревожный выход {output} на {device['host']} включён")
                 alarms.log_operation(self.session.username, f"Тревожный выход {output} включён", device["host"])
@@ -327,11 +329,14 @@ class ServicesMixin:
             if auto_close:
                 time.sleep(int(auto_close))
                 try:
-                    self._isapi_request(device, credentials, path, "PUT", alarms.alarm_output_xml(False))
+                    self.set_alarm_output(device, credentials, output, False)
                 except Exception as exc:
                     GLib.idle_add(self.notify, f"Не удалось выключить выход {output}: {exc}", True)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def set_alarm_output(self, device, credentials, output, active):
+        vendors.set_alarm_output(device, credentials, output, active)
 
     def _isapi_quiet(self, device, credentials, path, method, body):
         try:
@@ -340,6 +345,10 @@ class ServicesMixin:
             GLib.idle_add(self.notify, f"{device['host']}: {exc}", True)
 
     # ================================================================== поиск записей NVR
+    def device_api_info(self, device, credentials):
+        """Сведения об устройстве с API в общем виде (deviceName, model, serialNumber, firmwareVersion)."""
+        return vendors.device_info(device, credentials)
+
     def device_clock(self, device, credentials=None):
         """Часы регистратора (зона и timeType) для пересчёта времени архива.
 
@@ -349,7 +358,8 @@ class ServicesMixin:
         clocks = self.__dict__.setdefault("device_clocks", {})
         key = (device.get("host"), int(device.get("http_port") or 80))
         clock = clocks.get(key)
-        if clock is not None or not credentials or not credentials.get("username"):
+        if clock is not None or not credentials or not credentials.get("username") or not vendors.is_isapi(device):
+            # Dahua хранит и принимает местное время устройства без зоны: как у компьютера.
             return clock or archive.DeviceClock()
         try:
             payload = self._isapi_request(device, credentials, "/ISAPI/System/time")
@@ -369,6 +379,8 @@ class ServicesMixin:
     def isapi_search_recordings(self, device, credentials, start, end, max_pages=10, record_type="all"):
         """[(начало, конец, playbackURI, тип записи)] за интервал (с постраничной выдачей)."""
         clock = self.device_clock(device, credentials)
+        if vendors.is_dahua(device):
+            return self._dahua_search_recordings(device, credentials, start, end, clock, record_type)
         url = f"http://{device['host']}:{device.get('http_port', 80)}/ISAPI/ContentMgmt/search"
         opener = authenticated_opener(url, credentials["username"], credentials.get("password", ""))
 
@@ -379,6 +391,21 @@ class ServicesMixin:
         items = archive.search_all(post, archive.track_id(device["channel"]), start, end, record_type, max_pages,
                                    clock=clock)
         return [(i["start"], i["end"], i["uri"], i["kind"]) for i in items]
+
+    def _dahua_search_recordings(self, device, credentials, start, end, clock, record_type="all"):
+        host = device["host"] if ":" not in device["host"] else f"[{device['host']}]"
+        results = []
+        for item in dahua.search_recordings(device, credentials, device["channel"], clock.wall(start), clock.wall(end)):
+            if record_type not in ("all", "", None) and item["kind"] != record_type:
+                continue
+            began = item["start"].replace(tzinfo=clock.tz).astimezone()
+            finished = item["end"].replace(tzinfo=clock.tz).astimezone()
+            uri = (f"rtsp://{host}:{int(device.get('rtsp_port') or 554)}/"
+                   + dahua.playback_path(device["channel"], item["start"], item["end"], "main"))
+            results.append((began, finished, uri, item["kind"]))
+        return results
+
+    search_recordings = isapi_search_recordings
 
     # ================================================================== резервная запись
     def _recorder_tick(self):
@@ -456,7 +483,7 @@ class ServicesMixin:
     def check_all_devices(self, devices=None, quiet=False):
         endpoints = {}
         for device in devices or self.devices:
-            if device.get("protocol") == "hikvision":
+            if vendors.supports(device, "status"):
                 endpoints.setdefault((device["host"], int(device.get("http_port", 80))), device)
         items = [(device, self.session_credentials.get(device["id"])) for device in endpoints.values()]
         if not items:
@@ -471,7 +498,7 @@ class ServicesMixin:
             status, info = "offline", {}
             try:
                 if credentials:
-                    info = parse_device_info(self._isapi_request(device, credentials, "/ISAPI/System/deviceInfo"))
+                    info = self.device_api_info(device, credentials)
                     status = "online"
                 else:
                     import socket

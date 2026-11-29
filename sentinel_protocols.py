@@ -277,8 +277,16 @@ ARCHIVE_RTSP_OPTIONS = (("onvif-mode", "true"), ("protocols", "tcp"))
 
 
 def archive_rtsp_options(uri: str) -> tuple[tuple[str, str], ...]:
-    """Свойства rtspsrc для архива (пусто для файлов и не-RTSP)."""
-    return ARCHIVE_RTSP_OPTIONS if (uri or "").lower().startswith("rtsp") else ()
+    """Свойства rtspsrc для архива (пусто для файлов и не-RTSP).
+
+    Архив /cam/playback (HTTP API /cgi-bin) отдаёт обычный NPT-диапазон от начала запрошенного
+    интервала, а заголовок ONVIF Replay такие устройства могут отклонить: только TCP.
+    """
+    if not (uri or "").lower().startswith("rtsp"):
+        return ()
+    if "/cam/playback" in uri:
+        return (("protocols", "tcp"),)
+    return ARCHIVE_RTSP_OPTIONS
 
 
 # Транспорт RTSP живого видео (настройка «Видео и декодирование»). rtspsrc по умолчанию пробует UDP

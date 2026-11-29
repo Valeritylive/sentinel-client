@@ -38,8 +38,8 @@ import sentinel_patrol as patrol
 import sentinel_people as people
 import sentinel_recording as recording
 import sentinel_storage as storage
-from sentinel_protocols import (FfmpegJob, authenticated_opener, build_time_xml, iter_alert_payloads,
-                                parse_device_info)
+import sentinel_vendors as vendors
+from sentinel_protocols import FfmpegJob, authenticated_opener
 
 log = logging.getLogger("sentinel.engine")
 
@@ -65,7 +65,9 @@ def public_device(device):
 
 
 def rtsp_url(device, credentials, stream=None):
-    """RTSP-адрес живого потока (Hikvision или сохранённый пользовательский RTSP)."""
+    """RTSP-адрес живого потока (устройство с API или сохранённый пользовательский RTSP)."""
+    if vendors.is_dahua(device):
+        return vendors.live_uri(device, credentials, stream)
     user = urllib.parse.quote(credentials.get("username", ""), safe="")
     password = urllib.parse.quote(credentials.get("password", ""), safe="")
     if not user:
@@ -202,7 +204,7 @@ class Engine:
     def endpoints(self):
         result = {}
         for device in self.devices():
-            if device.get("protocol") == "hikvision":
+            if vendors.supports(device, "events"):
                 result.setdefault(endpoint_key(device), device)
         return result
 
@@ -247,7 +249,7 @@ class Engine:
         info = {}
         try:
             if credentials:
-                info = parse_device_info(isapi_request(device, credentials, "/ISAPI/System/deviceInfo", timeout=6))
+                info = vendors.device_info(device, credentials, timeout=6)
             else:
                 with socket.create_connection(endpoint_key(device), timeout=3):
                     pass
@@ -260,7 +262,7 @@ class Engine:
     def check_devices(self, devices=None):
         endpoints = {}
         for device in devices or self.devices():
-            if device.get("protocol") == "hikvision":
+            if vendors.supports(device, "status"):
                 endpoints.setdefault(endpoint_key(device), device)
         results = []
         try:
@@ -300,23 +302,18 @@ class Engine:
         return len(self.event_workers)
 
     def _event_worker(self, device, credentials, stop):
-        url = f"http://{device['host']}:{device.get('http_port', 80)}/ISAPI/Event/notification/alertStream"
         delay = RECONNECT_MIN
         offline = False
         while not stop.is_set() and not self._stop.is_set():
             response = None
             try:
-                opener = authenticated_opener(url, credentials["username"], credentials.get("password", ""))
-                response = opener.open(urllib.request.Request(url, headers={"Accept": "multipart/mixed"}),
-                                       timeout=ALARM_READ_TIMEOUT)
+                response, events = vendors.open_event_stream(device, credentials, stop, timeout=ALARM_READ_TIMEOUT)
                 delay = RECONNECT_MIN
                 if offline:
                     offline = False
                     self.set_status(device["host"], int(device.get("http_port", 80)), "online")
-                for payload in iter_alert_payloads(response, stop):
-                    event = alarms.parse_event_xml(payload, device)
-                    if event:
-                        self.handle_event(event)
+                for event in events:
+                    self.handle_event(event)
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403):
                     log.warning("%s: поток событий недоступен (HTTP %s)", device["host"], exc.code)
@@ -457,11 +454,10 @@ class Engine:
                 elif action == "ptz":
                     device = self._device(params.get("device_id"))
                     credentials = self.credentials_for(device) if device else None
-                    if device and credentials:
-                        path = (f"/ISAPI/PTZCtrl/channels/{device['channel']}/presets/"
-                                f"{int(params.get('preset', 1))}/goto")
-                        threading.Thread(target=self._quiet_isapi, args=(device, credentials, path, "PUT"),
-                                         daemon=True).start()
+                    if device and credentials and vendors.supports(device, "ptz_presets"):
+                        threading.Thread(target=self._quiet_call, args=(
+                            device, "PTZ", vendors.goto_preset, device, credentials, params.get("preset", 1)),
+                            daemon=True).start()
                 elif action == "email":
                     self._send_email(rule, event, picture, params["to"])
                 # «popup» на сервере — это рассылка тревоги клиентам (publish выше)
@@ -476,13 +472,18 @@ class Engine:
         except Exception as exc:
             log.warning("%s %s: %s", device["host"], path, exc)
 
+    def _quiet_call(self, device, what, func, *args):
+        try:
+            func(*args)
+        except Exception as exc:
+            log.warning("%s %s: %s", device["host"], what, exc)
+
     def capture_snapshot(self, device_id, record_id=None):
         device = self._device(device_id)
         credentials = self.credentials_for(device) if device else None
-        if not device or not credentials or device["protocol"] != "hikvision":
+        if not device or not credentials or not vendors.supports(device, "snapshot"):
             return None
-        data = isapi_request(device, credentials, f"/ISAPI/Streaming/channels/{int(device['channel']) * 100 + 1}"
-                                                  "/picture", timeout=10)
+        data = vendors.snapshot(device, credentials, timeout=10)
         folder = recording.ensure_private_dir(storage.DATA / "alarms")
         path = folder / datetime.now().strftime(f"alarm_{record_id or 0}_%Y%m%d_%H%M%S.jpg")
         path.write_bytes(data)
@@ -511,12 +512,14 @@ class Engine:
         credentials = self.credentials_for(device)
         if not credentials:
             raise ValueError(f"Нет сохранённого пароля для {device['host']}")
-        path = alarms.alarm_output_path(output)
-        isapi_request(device, credentials, path, "PUT", alarms.alarm_output_xml(True))
+        if not vendors.supports(device, "alarm_output"):
+            raise ValueError(vendors.unsupported_text(device, "Тревожный выход"))
+        vendors.set_alarm_output(device, credentials, output, True)
         alarms.log_operation("server", f"Тревожный выход {output} включён", device["host"])
         if auto_close:
-            timer = threading.Timer(int(auto_close), self._quiet_isapi,
-                                    args=(device, credentials, path, "PUT", alarms.alarm_output_xml(False)))
+            timer = threading.Timer(int(auto_close), self._quiet_call,
+                                    args=(device, "тревожный выход", vendors.set_alarm_output, device, credentials,
+                                          output, False))
             timer.daemon = True
             timer.start()
 
@@ -574,9 +577,8 @@ class Engine:
         storage.set_setting("server_last_time_sync", time.time())
         for device in self.endpoints().values():
             credentials = self.credentials_for(device)
-            if credentials:
-                self._quiet_isapi(device, credentials, "/ISAPI/System/time", "PUT",
-                                  build_time_xml(datetime.now().astimezone()))
+            if credentials and vendors.supports(device, "time"):
+                self._quiet_call(device, "время", vendors.sync_time, device, credentials, datetime.now().astimezone())
 
     def maintenance_tick(self):
         settings = recording.retention_settings()
