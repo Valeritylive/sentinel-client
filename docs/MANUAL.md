@@ -60,6 +60,17 @@ mkdir -p ~/.var/app/io.sentinel.SentinelPro/data && \
 
 AppImage включает Python, GTK, GStreamer, Secret Service CLI и FFmpeg из Ubuntu 22.04. Видеодрайверы и службу Secret Service предоставляет рабочее окружение.
 
+```sh
+chmod +x Sentinel-PRO-<версия>-x86_64.AppImage
+./Sentinel-PRO-<версия>-x86_64.AppImage
+```
+
+Запускайте программу от своего пользователя, без `sudo` и `su`: у root нет доступа к экрану вашего сеанса, и окно не откроется. Если Sentinel PRO уже открыт (например, установлен и .deb, и AppImage), повторный запуск только показывает открытое окно.
+
+### KDE и другие рабочие столы
+
+Sentinel PRO использует собственную тёмную тему и не берёт цвета из темы рабочего стола (Breeze в KDE и т.п.), поэтому интерфейс одинаково читается в GNOME, KDE, Xfce. Чтобы всё же применить системную тему GTK, запустите программу с переменной `SENTINEL_KEEP_GTK_THEME=1`.
+
 ### Из исходников
 
 Требования:

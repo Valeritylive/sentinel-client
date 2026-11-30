@@ -20,6 +20,14 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import os
+import sys
+
+# Своя тёмная тема важнее темы рабочего стола (Breeze в KDE и т.п.): с чужой
+# темой подписи кнопок и списков становятся тёмными на тёмном фоне.
+if not os.environ.get("SENTINEL_KEEP_GTK_THEME"):
+    os.environ["GTK_THEME"] = "Adwaita:dark"
+
 try:
     import gi
 except ImportError as exc:
@@ -43,6 +51,28 @@ except ImportError as exc:
         "Не найдены GTK 4/GStreamer introspection bindings. "
         "Установите gir1.2-gtk-4.0 и gir1.2-gstreamer-1.0."
     ) from exc
+
+
+def _no_display_message() -> str:
+    lines = [
+        "Sentinel PRO: нет доступа к графическому экрану, окно открыть нельзя.",
+        f"  DISPLAY={os.environ.get('DISPLAY', '')!r}  WAYLAND_DISPLAY={os.environ.get('WAYLAND_DISPLAY', '')!r}",
+        "Запускайте программу из своего графического сеанса (меню приложений или терминал",
+        "этого же пользователя), а не по SSH и не из консоли без рабочего стола.",
+    ]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        lines += [
+            "Программа запущена от root (sudo/su): у root нет доступа к экрану вашего сеанса.",
+            "Запустите её от обычного пользователя, права root ей не нужны.",
+        ]
+    return "\n".join(lines)
+
+
+# PyGObject инициализирует GTK при импорте; без экрана дальше будет
+# невнятный RuntimeError в конструкторе окна, поэтому выходим с понятным текстом.
+if Gdk.Display.get_default() is None:
+    print(_no_display_message(), file=sys.stderr)
+    raise SystemExit(1)
 
 import sentinel_alarms as alarms
 import sentinel_archive as archive
@@ -1645,7 +1675,7 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         grid.set_margin_end(20)
         fields = {}
         for row, (key, title, value) in enumerate((
-            ("name", "Название", ""), ("host", "IP-адрес или DNS", ""),
+            ("name", "Название *", ""), ("host", "IP-адрес или DNS *", ""),
             ("protocol", "Тип устройства", ""), ("sdk_port", "SDK-порт", "8000"),
             ("http_port", "HTTP-порт", "80"), ("rtsp_port", "RTSP-порт", "554"),
             ("stream", "Поток", "Основной"), ("username", "Имя пользователя", ""),
@@ -1741,7 +1771,33 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         fields["protocol"].connect("notify::selected", update_default_ports)
         fields["manual"].connect("toggled", update_channel_fields)
         update_channel_fields()
+        # Ошибки формы показываем в самом окне: уведомление главного окна
+        # прячется за модальным диалогом, и кажется, что кнопка не работает.
+        form_error = make_label("", "form-error")
+        form_error.set_wrap(True)
+        form_error.set_margin_start(20)
+        form_error.set_margin_end(20)
+        form_error.set_margin_top(14)
+        form_error.set_visible(False)
+        dialog.get_content_area().append(form_error)
         dialog.get_content_area().append(grid)
+
+        def clear_error(widget):
+            widget.remove_css_class("field-error")
+            if not any(fields[k].has_css_class("field-error") for k in ("name", "host", "username")):
+                form_error.set_visible(False)
+
+        for key in ("name", "host", "username"):
+            fields[key].connect("changed", clear_error)
+
+        def show_error(message, *keys):
+            form_error.set_text("⚠ " + message)
+            form_error.set_visible(True)
+            for key in keys:
+                fields[key].add_css_class("field-error")
+            if keys:
+                fields[keys[0]].grab_focus()
+            self.notify(message, error=True)
 
         def response(dlg, result):
             if result != Gtk.ResponseType.ACCEPT:
@@ -1753,11 +1809,14 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
             is_api = protocol in vendors.API_PROTOCOLS
             username = fields["username"].get_text().strip()
             password = fields["password"].get_text()
-            if not name or not host:
-                self.notify("Название и адрес обязательны")
+            missing = [key for key, value in (("name", name), ("host", host)) if not value]
+            if missing:
+                show_error({("name",): "Введите название устройства: без него устройство не добавляется.",
+                            ("host",): "Введите IP-адрес или DNS-имя устройства."}.get(
+                    tuple(missing), "Заполните название и адрес устройства: это обязательные поля."), *missing)
                 return
             if is_api and not username:
-                self.notify("Введите имя пользователя устройства, чтобы определить каналы")
+                show_error("Введите имя пользователя устройства, чтобы определить каналы.", "username")
                 return
             first_channel = fields["channel"].get_value_as_int()
             channel_count = fields["channel_count"].get_value_as_int()
@@ -3974,4 +4033,12 @@ class SentinelApplication(Gtk.Application):
 
 if __name__ == "__main__":
     app = SentinelApplication()
+    try:
+        app.register(None)
+        if app.get_is_remote():
+            # Окно уже открыто (например, запущены и .deb, и AppImage): второй
+            # экземпляр только активирует первый и сразу выходит.
+            print("Sentinel PRO уже запущен у этого пользователя: показываю открытое окно.", file=sys.stderr)
+    except GLib.Error:
+        pass
     raise SystemExit(app.run(None))
