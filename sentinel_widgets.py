@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
 
 import gi
@@ -166,11 +167,34 @@ expander title { padding: 6px 4px; }
 .statusbar { background: #141517; border-top: 1px solid #000; padding: 2px 10px; color: #8b8d93; font-size: 11px; }
 .status-alarm { color: #e8232c; font-weight: 700; }
 entry, spinbutton, dropdown button, textview, textview text { background: #18191b; color: #d7d8db; border-color: #34353b; }
+.form-error { color: #ff6b70; background: alpha(#e8232c, 0.14); border: 1px solid alpha(#e8232c, 0.6);
+              border-radius: 4px; padding: 8px 10px; font-weight: 600; }
+entry.field-error, .field-error { border: 1px solid #e8232c; box-shadow: 0 0 0 1px #e8232c; }
 .archive-controls { background: #1b1c1f; border: 1px solid #2f3034; border-radius: 4px; padding: 6px; }
 """
 
 
+def force_app_theme():
+    """Собственная тёмная тема независимо от темы рабочего стола.
+
+    Под KDE GTK-приложения получают тему Breeze (светлую): она задаёт тёмный
+    цвет текста кнопкам и строкам списков, и на нашем тёмном фоне подписи
+    становятся невидимы. Встроенная в GTK тема Adwaita есть всегда, поэтому
+    берём её в тёмном варианте, а наш CSS кладём поверх."""
+    if os.environ.get("SENTINEL_KEEP_GTK_THEME"):
+        return
+    settings = Gtk.Settings.get_default()
+    if settings is None:
+        return
+    try:
+        settings.set_property("gtk-theme-name", "Adwaita")
+        settings.set_property("gtk-application-prefer-dark-theme", True)
+    except TypeError:
+        pass
+
+
 def install_css():
+    force_app_theme()
     provider = Gtk.CssProvider()
     provider.load_from_data(CSS)
     display = Gdk.Display.get_default()
