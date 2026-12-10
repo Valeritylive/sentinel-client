@@ -833,8 +833,8 @@ def hikconnect_import(h, body):
         credentials = {"username": str(body["username"]), "password": str(body.get("password", "")),
                        "rtsp_url": ""}
     address = body.get("address", "auto")
-    if address not in ("auto", "local", "wan"):
-        raise ValueError("address: auto, local или wan")
+    if address not in ("auto", "cloud", "local", "wan"):
+        raise ValueError("address: auto, cloud, local или wan")
     added, errors = hikconnect.import_devices(serials, credentials, address, str(body.get("area", "Облако P2P")),
                                               account_id=body.get("account_id"))
     h.engine.forget_credentials()

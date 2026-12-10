@@ -225,7 +225,7 @@ class MainWindowMixin:
         box.append(self.user_mode_label)
         box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         for title, callback in (("Сервер Sentinel PRO…", self.open_server_dialog),
-                                ("Облачный сервис P2P…", self.open_hikconnect),
+                                ("Облако P2P: добавить регистраторы…", self.open_cloud_add),
                                 ("Лицензии", self.show_license_info),
                                 ("Резервное копирование и восстановление", self.backup_restore_dialog),
                                 ("Локальная конфигурация", self.open_local_settings),
@@ -1040,6 +1040,13 @@ class MainWindowMixin:
     def open_hikconnect(self):
         self.open_system("devices", "hikconnect")
 
+    def open_cloud_add(self):
+        """«Добавить из облака P2P»: регистраторы и камеры облачного аккаунта с их каналами."""
+        if not self.session.can("devices"):
+            self.notify("Нет прав на управление устройствами", error=True)
+            return
+        self.open_hikconnect()
+
     def open_system(self, section=None, sub=None):
         from sentinel_system import SystemWindow
         if self.system_window is None:
@@ -1497,6 +1504,7 @@ class MainWindowMixin:
         W.popover_menu(self.resource_section, [
             ("Показать офлайн-ресурсы" if self.hide_offline else "Скрыть офлайн-ресурсы", self._toggle_offline),
             ("Добавить устройство", lambda: self.open_system("devices", "add")),
+            ("Добавить из облака P2P", self.open_cloud_add),
             ("Создать область", lambda: self._ask_text("Новая область", "", lambda n: (
                 storage.add_group(n), self.refresh()))),
             ("Проверить состояние устройств", self.check_all_devices),
@@ -1700,6 +1708,7 @@ class MainWindowMixin:
     def run_shortcut(self, key):
         actions = {
             "add_device": lambda: self.open_system("devices", "add"),
+            "add_cloud_device": self.open_cloud_add,
             "add_person": lambda: self.open_system("person", "add"),
             "import_persons": lambda: self.open_system("person", "import"),
             "manage_vehicles": lambda: self.open_system("vehicle"),

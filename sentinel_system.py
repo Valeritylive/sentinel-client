@@ -194,6 +194,7 @@ class SystemWindow(Gtk.Window):
                                     on_context=self._device_context)
         table_box.append(_scroll(self.device_table))
         table_box.append(_toolbar(W.button("Добавить устройство", self.show_add_device, "red-button"),
+                                  W.button("☁ Добавить из облака P2P", lambda: self.show_add_device("hikconnect")),
                                   W.button("Пакетное обновление", lambda: self.owner.notify(
                                       "Обновление прошивки выполняется в веб-интерфейсе устройства или фирменной утилите производителя: "
                                       "откройте «Удалённая настройка» в меню устройства."))))
@@ -297,9 +298,10 @@ class SystemWindow(Gtk.Window):
         first = None
         for key, title, text in (
                 ("auto", "Автопоиск", "Устройство и клиент в одной локальной сети (широковещательный поиск)."),
-                ("batch", "Пакетный импорт", "IP, порты и учётные данные нескольких устройств из CSV."),
+                ("hikconnect", "☁ Из облака P2P", "Регистраторы (NVR/DVR) и камеры из облачного аккаунта, "
+                 "как в мобильном приложении: вход по логину, без белого IP и проброса портов."),
                 ("manual", "Вручную", "Известен адрес одного устройства или диапазон IP."),
-                ("hikconnect", "Облако P2P", "Устройства, привязанные к аккаунту облачного сервиса P2P.")):
+                ("batch", "Пакетный импорт", "IP, порты и учётные данные нескольких устройств из CSV.")):
             card = Gtk.ToggleButton()
             card.add_css_class("method-card")
             inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)

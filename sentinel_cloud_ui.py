@@ -26,8 +26,10 @@ import sentinel_widgets as W
 
 SERVER_SETTING = "remote_server"
 SERVER_SECRET = "sentinel-server"
-ADDRESS_MODES = (("auto", "Авто: локальный адрес, иначе внешний"), ("local", "Локальный IP (та же сеть)"),
-                 ("wan", "Внешний адрес / HiDDNS (проброс портов)"))
+ADDRESS_MODES = (("cloud", "Только через облако (без белого IP)"),
+                 ("auto", "Авто: локальный адрес, иначе внешний, иначе облако"),
+                 ("local", "Локальный IP (та же сеть)"),
+                 ("wan", "Внешний адрес / DDNS (проброс портов)"))
 
 
 def _form():
@@ -130,9 +132,12 @@ class HikConnectPanel(Gtk.Box):
         self.append(scroll)
 
         self.append(W.label("4. Добавление в каталог", "section-title"))
-        self.append(W.label("Видео через облако P2P передаётся по закрытому протоколу, поэтому Sentinel PRO "
-                            "подключается к устройству напрямую по ISAPI/RTSP: укажите логин и пароль самого "
-                            "устройства (не аккаунта) и способ доступа.", "muted", wrap=True))
+        self.append(W.label("Отметьте регистраторы в списке: каждый добавится со всеми своими каналами "
+                            "(камерами), их имена берутся из облака. «Только через облако» — видео идёт через "
+                            "облачный ретранслятор, белый IP и проброс портов не нужны, пароль устройства можно "
+                            "не указывать. Для прямого подключения (архив, PTZ, события по ISAPI) выберите "
+                            "локальный или внешний адрес и укажите логин и пароль самого регистратора "
+                            "(не аккаунта).", "muted", wrap=True))
         form = _form()
         self.device_user = _field(form, 0, "Пользователь устройства", Gtk.Entry(text="admin"))
         self.device_password = _field(form, 1, "Пароль устройства", Gtk.PasswordEntry(show_peek_icon=True))
@@ -344,7 +349,8 @@ class HikConnectPanel(Gtk.Box):
             return
         username = self.device_user.get_text().strip()
         password = self.device_password.get_text()
-        credentials = {"username": username, "password": password, "rtsp_url": ""} if username else None
+        # Без пароля регистратора видео идёт через облако; «admin» с пустым паролем не сохраняем.
+        credentials = {"username": username, "password": password, "rtsp_url": ""} if username and password else None
         address = ADDRESS_MODES[min(self.address.get_selected(), len(ADDRESS_MODES) - 1)][0]
         area = self.area.get_text().strip()
         account = self._account()
@@ -360,7 +366,8 @@ class HikConnectPanel(Gtk.Box):
 
         def work():
             if link:
-                result = link.client.hikconnect_import(serials, username, password, address, area,
+                result = link.client.hikconnect_import(serials, username if password else "", password,
+                                                       address, area,
                                                        account["id"] if account else None)
                 pulled = link.pull_devices()
                 return result["added"], result["errors"] + pulled[1]
@@ -382,7 +389,7 @@ class HikConnectPanel(Gtk.Box):
                 alarms.log_operation(owner.session.username, "Импорт из облака P2P", ", ".join(serials),
                                      f"добавлено: {added}")
                 if not credentials and added:
-                    owner.notify("Пароль устройства не задан: он будет запрошен при первом открытии камеры")
+                    owner.notify("Пароль регистратора не задан: видео будет идти через облако P2P")
             self.refresh()
 
         _run(owner, work, done, "Импорт облака P2P")

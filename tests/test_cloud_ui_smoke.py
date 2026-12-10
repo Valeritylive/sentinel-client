@@ -71,13 +71,35 @@ class CloudUiSmoke(unittest.TestCase):
         self.assertIn("Устройств: 2, в сети: 1", panel.status.get_text())
         panel.device_user.set_text("admin")
         panel.device_password.set_text("devpass")
-        with patch.object(panel.address, "get_selected", return_value=0):
+        with patch.object(panel.address, "get_selected", return_value=1):   # «Авто»
             panel.import_devices(True)          # «все в сети» — только NVR
         catalog = storage.load_devices()
         self.assertEqual({d["cloud_serial"] for d in catalog}, {"Q12345678"})
         self.assertEqual(len(catalog), 2)
         self.assertTrue(all(self.win.session_credentials.get(d["id"]) for d in catalog))
         self.assertTrue(any(d.get("imported") for d in panel.devices))
+
+    def test_cloud_only_import_without_password(self):
+        panel = self._panel()
+        panel.login_entry.set_text("user@example.com")
+        panel.password_entry.set_text("secret")
+        with patch.object(panel.region, "get_selected", return_value=0):
+            panel.login()
+        self.assertEqual(cloud_ui.ADDRESS_MODES[panel.address.get_selected()][0], "cloud")   # по умолчанию
+        panel.device_password.set_text("")       # «admin» без пароля не сохраняется
+        panel.import_devices(True)
+        catalog = storage.load_devices()
+        self.assertEqual(len(catalog), 2)        # NVR со всеми видимыми каналами
+        self.assertFalse(any(self.win.session_credentials.get(d["id"]) for d in catalog))
+        self.assertEqual(storage.get_setting("cloud_video:Q12345678"), "1")
+
+    def test_cloud_add_entry_points(self):
+        self.win.open_cloud_add()
+        self.assertEqual(self.win.system_window.add_methods.get_visible_child_name(), "hikconnect")
+        self.win.system_window.devices_stack.set_visible_child_name("list")
+        self.win.run_shortcut("add_cloud_device")
+        self.assertEqual(self.win.system_window.devices_stack.get_visible_child_name(), "add")
+        self.assertEqual(self.win.system_window.add_methods.get_visible_child_name(), "hikconnect")
 
     def test_server_link_and_dialog(self):
         security.ensure_admin("Adm1n-pass!")
