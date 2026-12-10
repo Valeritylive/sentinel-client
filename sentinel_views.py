@@ -275,6 +275,7 @@ class Shortcut:
 
 SHORTCUTS = (
     Shortcut("add_device", "Добавить устройство", "▭", "Система"),
+    Shortcut("add_cloud_device", "Добавить из облака P2P", "☁", "Система"),
     Shortcut("add_person", "Добавить персону", "☺", "Система"),
     Shortcut("import_persons", "Импорт персон из CSV", "⇩", "Система"),
     Shortcut("manage_vehicles", "Управление ТС", "⛟", "Система"),
@@ -286,7 +287,7 @@ SHORTCUTS = (
     Shortcut("access_records", "Журнал проходов", "☰", "Контроль доступа"),
 )
 SHORTCUT_KEYS = {s.key: s for s in SHORTCUTS}
-DEFAULT_SHORTCUTS = ("add_device", "add_person", "authorize_access", "quick_lock",
+DEFAULT_SHORTCUTS = ("add_device", "add_cloud_device", "add_person", "authorize_access", "quick_lock",
                      "manage_vehicles", "system_storage")
 
 

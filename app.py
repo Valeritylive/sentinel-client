@@ -1780,6 +1780,20 @@ class SentinelWindow(BoardMixin, ViewShareMixin, AlarmMapMixin, AccessCenterMixi
         form_error.set_margin_top(14)
         form_error.set_visible(False)
         dialog.get_content_area().append(form_error)
+        # Регистратор без белого IP (виден только в мобильном приложении) добавляется из облака P2P.
+        cloud_hint = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cloud_hint.set_margin_top(14)
+        cloud_hint.set_margin_start(20)
+        cloud_hint.set_margin_end(20)
+        cloud_text = make_label("Регистратор доступен только через облако (по серийному номеру, без "
+                                "белого IP)?", "muted")
+        cloud_text.set_wrap(True)
+        cloud_text.set_hexpand(True)
+        cloud_hint.append(cloud_text)
+        cloud_button = Gtk.Button(label="☁ Добавить из облака P2P…")
+        cloud_button.connect("clicked", lambda *_: (dialog.close(), self.open_cloud_add()))
+        cloud_hint.append(cloud_button)
+        dialog.get_content_area().append(cloud_hint)
         dialog.get_content_area().append(grid)
 
         def clear_error(widget):

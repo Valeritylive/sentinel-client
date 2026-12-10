@@ -140,6 +140,27 @@ class AccountFlowTests(unittest.TestCase):
                          ("203.0.113.7", 10554, 8080, 18000))
         self.assertEqual(channels, [1])
 
+    def test_import_template_cloud_only(self):
+        cloud = hc.normalize_device(self.cloud.devices[0], self.cloud.connections["Q12345678"],
+                                    {"globalStatus": 1})
+        template, _channels = hc.import_template(cloud, "cloud")
+        self.assertTrue(template["cloud_only"])
+        self.assertEqual(template["cloud_serial"], "Q12345678")
+        # Облако не знает ни локального, ни внешнего адреса: «Авто» не падает, а уходит в облако.
+        bare = dict(cloud, local_ip="", domain="", wan_ip="")
+        template, _channels = hc.import_template(bare, "auto")
+        self.assertTrue(template["cloud_only"])
+        self.assertEqual(template["host"], "Q12345678")
+        with self.assertRaises(ValueError):
+            hc.import_template(bare, "local")
+
+    def test_import_cloud_only_marks_cloud_video(self):
+        hc.login_account("user@example.com", "secret", client_factory=self.factory)
+        added, errors = hc.import_devices(["Q12345678"], None, "cloud")
+        self.assertEqual((added, errors), (1, []))
+        self.assertEqual(len(storage.load_devices()), 2)
+        self.assertEqual(storage.get_setting("cloud_video:Q12345678"), "1")
+
     def test_apply_status_and_delete_account(self):
         account_id, _ = hc.login_account("user@example.com", "secret", client_factory=self.factory)
         hc.import_devices(["Q12345678"], None)

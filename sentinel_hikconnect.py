@@ -536,12 +536,21 @@ def import_template(cloud_device, address="auto", area=""):
     """Шаблон устройства каталога, номера каналов и их имена для облачного устройства.
 
     address: "local" — локальный IP, "wan" — внешний адрес/HiDDNS с пробросом портов,
-    "auto" — локальный, если известен, иначе внешний.
+    "auto" — локальный, если известен, иначе внешний, иначе только облако;
+    "cloud" — только облако: адрес в каталоге справочный (известный IP или серийный номер),
+    видео идёт через облачный ретранслятор (``template["cloud_only"]``).
     """
     local = cloud_device.get("local_ip")
     remote = cloud_device.get("domain") or cloud_device.get("wan_ip")
+    if address == "auto" and not local and not remote:
+        address = "cloud"
     use_wan = address == "wan" or (address == "auto" and not local)
-    if use_wan:
+    if address == "cloud":
+        host = local or remote or cloud_device["serial"]
+        http_port = cloud_device.get("http_port") or 80
+        rtsp_port = cloud_device.get("rtsp_port") or 554
+        sdk_port = cloud_device.get("sdk_port") or 8000
+    elif use_wan:
         if not remote:
             raise ValueError(f"{cloud_device['name']}: облако не сообщило внешний адрес")
         host = remote
@@ -567,6 +576,7 @@ def import_template(cloud_device, address="auto", area=""):
         "device_model": cloud_device.get("model", ""), "firmware": cloud_device.get("firmware", ""),
         "group_name": area, "channel_names": names, "cloud_serial": cloud_device["serial"],
         "door_count": 1 if cloud_device.get("category") == "access" else 0,
+        "cloud_only": address == "cloud",
     }
     return template, channels
 
@@ -619,6 +629,8 @@ def import_devices(serials, credentials, address="auto", area="Облако P2P"
             template["status"] = "online" if cloud["online"] else "offline"
             ids = store(template, credentials, channels)
             mark_cloud_serial(ids, cloud["serial"])
+            # Только облако: видео сразу через ретранслятор, без попытки прямого RTSP.
+            storage.set_setting(f"cloud_video:{cloud['serial']}", "1" if template["cloud_only"] else "0")
             added += 1
         except sqlite3.IntegrityError:
             errors.append(f"{cloud['name']}: адрес и каналы уже добавлены")
