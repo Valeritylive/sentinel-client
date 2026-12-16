@@ -12,6 +12,7 @@ gtk_stub.install()
 import sentinel_protocols as protocols
 import sentinel_storage as storage
 import app as app_module
+import sentinel_stream_ui as stream_ui
 
 
 class FakeElement:
@@ -88,7 +89,7 @@ class StartPreviewTests(unittest.TestCase):
 
     def _start(self, available, **kwargs):
         gst = FakeGst(available)
-        with patch.object(app_module, "Gst", gst):
+        with patch.object(stream_ui, "Gst", gst):
             self.win._start_preview(0, dict(DEVICE), dict(CREDS), **kwargs)
         players = [e for e in gst.made if e.factory.startswith("playbin")]
         self.assertEqual(len(players), 1)
@@ -134,7 +135,7 @@ class FakeRtspSrc(FakeElement):
 class ArchiveTimeTests(StartPreviewTests):
     def test_archive_rtsp_source_uses_onvif_clock_range(self):
         gst = FakeGst({"playbin3", "playbin", "appsink"})
-        with patch.object(app_module, "Gst", gst):
+        with patch.object(stream_ui, "Gst", gst):
             self.win._start_preview(0, dict(DEVICE), dict(CREDS),
                                     playback=("2026-11-26 09:00:13", "2026-11-26 09:10:13"))
             player = [e for e in gst.made if e.factory == "playbin3"][0]
@@ -147,7 +148,7 @@ class ArchiveTimeTests(StartPreviewTests):
         live = self._start({"playbin3", "playbin", "appsink"})
         handler, options = live.props["_signals"]["source-setup"]
         source = FakeRtspSrc()
-        with patch.object(app_module, "Gst", FakeGst(set())):
+        with patch.object(stream_ui, "Gst", FakeGst(set())):
             handler(live, source, options)
         self.assertEqual(source.props, {"protocols": "tcp"})
 
@@ -161,7 +162,7 @@ class ArchiveTimeTests(StartPreviewTests):
         live = self._start({"playbin3", "playbin", "appsink"})
         handler, options = live.props["_signals"]["source-setup"]
         source = FakeRtspSrc()
-        with patch.object(app_module, "Gst", FakeGst(set())):
+        with patch.object(stream_ui, "Gst", FakeGst(set())):
             handler(live, source, options)
         self.assertEqual(source.props, {"protocols": "udp+udp-mcast"})
 

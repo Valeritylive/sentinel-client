@@ -14,6 +14,7 @@ import sentinel_people as people
 import sentinel_storage as storage
 import sentinel_views as views
 import app as app_module
+import sentinel_device_add_ui as device_add_ui
 
 
 class ShellSmoke(unittest.TestCase):
@@ -225,7 +226,7 @@ class ResourceSmoke(ShellSmoke):
     def test_store_probed_access_device(self):
         device = {"name": "Панель", "host": "10.0.0.5", "sdk_port": 8000, "http_port": 80, "rtsp_port": 554,
                   "stream": "main", "protocol": "hikvision", "category": "access", "door_count": 2}
-        with patch.object(app_module, "save_credentials"):
+        with patch.object(device_add_ui, "save_credentials"):
             self.win._store_probed_device(device, {"username": "u", "password": "p"}, [1])
         self.win.refresh()
         self.assertEqual((self.win.devices[0]["category"], self.win.devices[0]["door_count"]), ("access", 2))
