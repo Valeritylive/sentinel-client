@@ -32,9 +32,12 @@ packaging/build-release.sh                       # deb + AppImage (appimage-buil
 ## Карта модулей (плоская раскладка в корне)
 
 **Клиент (GTK)**
-- `app.py` — точка входа; `SentinelWindow` собирается из примесей (Board, ViewShare, AlarmMap, AccessCenter, Ops, WallEvidence, MainWindow, Services, TileBar), `MonitorWindow`, `SentinelApplication`. Живое видео/плитки, GStreamer.
-- `sentinel_mainwin.py` — главное окно: шапка, вкладки видов, левая/правая панели, нижняя шкала. `sentinel_shell.py` — каталог модулей и вкладок. `sentinel_board.py` / `sentinel_dashboard.py` — панель мониторинга, видимость модулей по ролям. `sentinel_module_art.py` — 3D-иллюстрации плиток «Главной».
-- `sentinel_system.py` — окно «Система» (конфигурация: устройства, пользователи, хранилище, кластер…). `sentinel_cluster_ui.py` — страница кластера. `sentinel_cloud_ui.py` — вход в облако P2P и подключение к серверу.
+- `app.py` (~850 строк) — точка входа; `SentinelWindow` собирается из примесей, `MonitorWindow`, `SentinelApplication`; здесь же `__init__`, шапка/статус-бар, закрытие, миграция учётных данных, окна просмотра. Константы и `make_label` — в `sentinel_common.py`. Примеси `SentinelWindow` (по темам):
+  - `sentinel_grid_ui.py` — видеосетка, раскладки, плитки, меню камер, цифровой зум, перетаскивание; `sentinel_connect_ui.py` — запуск потоков, облачный поток, учётные данные, RTSP-адреса; `sentinel_stream_ui.py` — GStreamer-конвейер плитки, кадры, ошибки, запись; `sentinel_ptz_ui.py` — PTZ.
+  - `sentinel_archive_ui.py` — архив (страница, шкала, воспроизведение, экспорт); `sentinel_device_add_ui.py` — добавление/поиск/удаление устройств; `sentinel_groups_ui.py` — группы устройств; `sentinel_access_ui.py` — журнал проходов.
+  - Старые: Board, ViewShare, AlarmMap, AccessCenter, Ops, WallEvidence, Services, TileBar, MainWindow.
+- `sentinel_mainwin.py` (~1050 строк) — `MainWindowMixin`: сборка окна, шапка, панели, навигация по модулям, «Главная». Подмодули: `sentinel_mainwin_views.py` (вкладки видов), `_resources.py` (дерево ресурсов, веб-страницы, файлы, ярлыки, плитки), `_bar.py` (нижняя панель, временная шкала), `_events.py` (тревоги, центр событий, дашборд, отчёты), `_session.py` (блокировка, пароль, резервная копия), `_consts.py` (константы разделов). `sentinel_shell.py` — каталог модулей и вкладок. `sentinel_board.py` / `sentinel_dashboard.py` — панель мониторинга, видимость модулей по ролям. `sentinel_module_art.py` — 3D-иллюстрации плиток «Главной».
+- `sentinel_system.py` (~100 строк) — окно «Система» (`SystemWindow` + вкладки `TABS`), разбито на `sentinel_system_devices.py`, `_people.py` (персоны, транспорт), `_access.py` (уровни доступа, домофон, правила тревог), `_accounts.py` (учётные записи), `_config.py` (конфигурация); общие помощники форм (`_form`, `_dialog`…) — в `sentinel_sysui.py`. `sentinel_cluster_ui.py` — страница кластера. `sentinel_cloud_ui.py` — вход в облако P2P и подключение к серверу.
 - `sentinel_widgets.py` (шкала времени, уведомления), `sentinel_tilebar.py` (панель плитки, PTZ), `sentinel_viewshare.py` / `sentinel_shared_views.py` (приватные/публичные виды на сервере).
 - Модули: `sentinel_accesscenter.py` (контроль доступа), `sentinel_ops_ui.py` (парковка, патруль), `sentinel_wall_ui.py` (видеостена, доказательства), `sentinel_alarmmap.py` (E-map) + `sentinel_mapview.py` (виджет онлайн-карты).
 - `sentinel_server_settings.py` / `sentinel_server_tray.py` — окно настроек и трей сервера (GTK), `sentinel_server_helper.py` — root-помощник через pkexec.
@@ -64,6 +67,6 @@ packaging/build-release.sh                       # deb + AppImage (appimage-buil
 - Тест парковки не должен зависеть от даты (счётчик «за сегодня»).
 - Авто-режим на ноутбуке пользователя блокирует запуск непроверенного кода с реальными паролями NVR: пользователь проверяет, устанавливая пакет.
 
-## Самые большие файлы (кандидаты на разбиение)
+## Структура и размер файлов
 
-`app.py` (~4000 строк, `SentinelWindow` + 9 примесей), `sentinel_mainwin.py` (~2850), `sentinel_system.py` (~2150, окно «Система»), `sentinel_server.py` (~1150), `sentinel_accesscenter.py` (~1050). Пока не разбиваем — при правках искать нужное через `grep -n "def "`, а не читать файл целиком.
+Большие классы разбиты на примеси (mixin) по темам: метод ищите по карте выше, затем `grep -n "def имя"` в нужном модуле. Новые методы добавляйте в подходящую примесь, а не в `app.py`; новый mixin-модуль подключается в списке баз `SentinelWindow` (`app.py`) / `MainWindowMixin` / `SystemWindow`. Тесты, подменяющие имена через `patch.object`, должны патчить модуль, где код живёт (например, `sentinel_stream_ui.Gst`, `sentinel_device_add_ui.save_credentials`), а не `app`. Самые крупные оставшиеся: `sentinel_mainwin.py` (~1050), `sentinel_server.py` (~1150), `sentinel_accesscenter.py` (~1050), `sentinel_archive_ui.py` / `sentinel_grid_ui.py` (~700).
