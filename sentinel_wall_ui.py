@@ -13,7 +13,7 @@ import sentinel_storage as storage
 import sentinel_videowall as wall
 import sentinel_views as views
 import sentinel_widgets as W
-from sentinel_system import _dialog, _dropdown, _field, _form, _scroll, _spacer, _toolbar
+from sentinel_sysui import _dialog, _dropdown, _field, _form, _scroll, _spacer, _toolbar
 
 WALL_GRID = {1: (1, 1), 4: (2, 2), 6: (3, 2), 9: (3, 3), 16: (4, 4)}
 

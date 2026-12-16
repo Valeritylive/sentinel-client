@@ -12,7 +12,7 @@ import sentinel_parking as parking
 import sentinel_patrol as patrol
 import sentinel_people as people
 import sentinel_widgets as W
-from sentinel_system import _dialog, _dropdown, _field, _form, _scroll, _spacer, _toolbar
+from sentinel_sysui import _dialog, _dropdown, _field, _form, _scroll, _spacer, _toolbar
 
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 PATROL_KINDS = {patrol.DONE: "ok", patrol.VIOLATION: "bad", patrol.RUNNING: "warn", patrol.PLANNED: "muted",
