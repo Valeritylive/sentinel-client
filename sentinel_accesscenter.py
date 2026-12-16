@@ -18,7 +18,7 @@ import sentinel_people as people
 import sentinel_storage as storage
 import sentinel_visitors as visitors
 import sentinel_widgets as W
-from sentinel_system import _dialog, _dropdown, _field, _form, _scroll, _spacer, _toolbar
+from sentinel_sysui import _dialog, _dropdown, _field, _form, _scroll, _spacer, _toolbar
 
 FEED_LIMIT = 200
 VISITOR_FILTERS = (("Сегодня", None, "today"), ("Ожидают согласования", visitors.PENDING, None),

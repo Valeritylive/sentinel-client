@@ -15,6 +15,7 @@ import gtk_stub
 gtk_stub.install()
 import sentinel_storage as storage
 import app as app_module
+import sentinel_device_add_ui as device_add_ui
 from test_dahua import FakeDahua
 from test_shell_smoke import ShellSmoke
 
@@ -36,7 +37,7 @@ class DahuaWindowSmoke(ShellSmoke):
         credentials = {"username": "admin", "password": "secret"}
         channels = self.win.discover_device_channels(device, credentials)
         device.update(self.win._probe_device_extras(device, credentials))
-        with patch.object(app_module, "save_credentials"):
+        with patch.object(device_add_ui, "save_credentials"):
             self.win._store_probed_device(device, credentials, channels)
         self.win.refresh()
         return credentials
