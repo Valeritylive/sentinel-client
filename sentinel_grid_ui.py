@@ -270,7 +270,7 @@ class VideoGridMixin:
                 i, *g.get_start_point()[1:], dx, dy, p.get_width(), p.get_height()))
             pane.add_controller(zoom_drag)
             tools = self._build_tile_toolbar(index, pane)
-            aspect_frame.set_child(pane)
+            aspect_frame.append(pane)
             col, row, colspan, rowspan = cells[index]
             self.camera_grid.attach(aspect_frame, col, row, colspan, rowspan)
             self.video_slots.append({"pane": pane, "aspect_frame": aspect_frame,
