@@ -460,7 +460,9 @@ class MainWindowMixin(ViewTabsMixin, ResourcesMixin, PlaybackBarMixin, EventsPan
         grid = Gtk.Grid(column_spacing=1, row_spacing=1)
         grid.set_hexpand(True)
         grid.set_column_homogeneous(True)
-        grid.set_valign(Gtk.Align.START)
+        grid.set_row_homogeneous(True)
+        grid.set_vexpand(True)
+        grid.set_valign(Gtk.Align.FILL)
         return grid
 
     # ------------------------------------------------------------------ две видеосетки
