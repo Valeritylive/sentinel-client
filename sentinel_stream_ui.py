@@ -164,7 +164,6 @@ class StreamMixin:
         aspect_ratio = width / height if height else 16 / 9
         if abs(slot["aspect_ratio"] - aspect_ratio) > 0.01:
             slot["aspect_ratio"] = aspect_ratio
-            slot["aspect_frame"].set_ratio(aspect_ratio)
             if self.maximized_slot == slot_index:
                 self._fit_maximized_slot()
         zoom = state.get("digital_zoom", 1.0)

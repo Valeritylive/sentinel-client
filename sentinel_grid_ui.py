@@ -205,19 +205,23 @@ class VideoGridMixin:
         self._clear_box(self.camera_grid)
         self.video_slots = []
         cells = self._current_cells()
-        self.camera_grid.set_row_homogeneous(any(c[2] > 1 or c[3] > 1 for c in cells))
+        self.camera_grid.set_row_homogeneous(True)
         for index in range(self.layout_count):
             paintable = paintables.get(index)
             aspect_ratio = (
                 paintable.get_width() / paintable.get_height()
                 if paintable and paintable.get_height() > 0 else 16 / 9
             )
-            aspect_frame = Gtk.AspectFrame.new(0.5, 0.5, aspect_ratio, False)
+            # Плитка заполняет всю ячейку сетки (картинка внутри вписывается CONTAIN);
+            # пропорции фиксируются только в развёрнутом режиме через set_size_request.
+            aspect_frame = Gtk.Box()
             aspect_frame.set_hexpand(True)
+            aspect_frame.set_vexpand(True)
             aspect_frame.set_halign(Gtk.Align.FILL)
             pane = Gtk.Overlay()
             pane.add_css_class("camera-tile")
             pane.set_hexpand(True)
+            pane.set_vexpand(True)
             pane.set_halign(Gtk.Align.FILL)
             pane.set_valign(Gtk.Align.FILL)
             pane.set_size_request(1, 1)
@@ -336,7 +340,7 @@ class VideoGridMixin:
         self.camera_area.remove_overlay(slot["aspect_frame"])
         slot["aspect_frame"].set_size_request(-1, -1)
         slot["aspect_frame"].set_hexpand(True)
-        slot["aspect_frame"].set_vexpand(False)
+        slot["aspect_frame"].set_vexpand(True)
         slot["aspect_frame"].set_halign(Gtk.Align.FILL)
         slot["aspect_frame"].set_valign(Gtk.Align.FILL)
         slot["pane"].set_vexpand(True)
